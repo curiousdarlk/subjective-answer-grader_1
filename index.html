@@ -1,0 +1,284 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>Answer Copy Grader</title>
+  <style>
+    body { font-family: sans-serif; max-width: 860px; margin: 30px auto; padding: 0 16px; }
+    .step { border: 1px solid #ccc; border-radius: 8px; padding: 14px; margin: 14px 0; }
+    textarea, input[type=text], input[type=password] { width: 100%; box-sizing: border-box; padding: 6px; }
+    textarea { height: 160px; margin-top: 6px; }
+    table { width: 100%; border-collapse: collapse; margin-top: 8px; }
+    th, td { border: 1px solid #ddd; padding: 6px; text-align: left; vertical-align: top; }
+    button, a.btn { padding: 8px 14px; background: #2563eb; color: #fff; border: 0;
+      border-radius: 6px; cursor: pointer; text-decoration: none; display: inline-block; }
+    button.small { padding: 2px 8px; background: #b91c1c; }
+    button.grey { background: #6b7280; }
+    .muted { color: #555; }
+    .ok { color: #166534; }
+    .err { color: #b91c1c; }
+    #totalLine { font-size: 1.3em; font-weight: bold; margin-top: 10px; }
+  </style>
+</head>
+<body>
+  <h2>Answer Copy Grader</h2>
+
+  <div class="step" id="keyBox">
+    <h3>Step 1: Your Gemini API key</h3>
+    <ol>
+      <li>Open <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">Google AI Studio</a>
+          and sign in with a Google account.</li>
+      <li>Click <b>Create API key</b> and copy it.</li>
+      <li>Paste it below.</li>
+    </ol>
+    <input type="password" id="apikey" placeholder="Paste your Gemini API key" autocomplete="off">
+    <p><button onclick="useKey()">Start</button> <span id="keyStatus" class="muted"></span></p>
+    <p class="muted">Your key stays in this browser tab only. It is sent with each request to be used
+      once and is never saved, so you will need to paste it again after refreshing the page.
+      The free tier has daily limits, and Google may use free-tier data to improve its products,
+      so avoid real student names.</p>
+  </div>
+
+  <div id="app" style="display:none">
+    <p><span class="ok">Key active.</span> <button class="grey" onclick="clearKey()">Remove key</button></p>
+
+    <div class="step">
+      <h3>Convert the answer image to text</h3>
+      <a class="btn" href="https://freeocr.ai/" target="_blank" rel="noopener">Open freeocr.ai</a>
+      <span class="muted"> Convert your image to text there, then copy the result.</span>
+    </div>
+
+    <div class="step">
+      <h3>Saved questions</h3>
+      <select id="saved" onchange="loadSaved()" style="max-width:80%">
+        <option value="">-- choose a saved question --</option>
+      </select>
+      <button class="small" onclick="deleteSaved()">Delete</button>
+      <p class="muted">Saved in this browser only. Picking one skips the key point step.</p>
+    </div>
+
+    <div class="step">
+      <h3>Question and total marks</h3>
+      <input type="text" id="question" placeholder="Type the exam question">
+      <p>Total marks: <input type="number" id="total" value="10" min="1" style="width:80px"></p>
+      <button onclick="getPoints()">Generate key points with AI</button>
+      <span id="status1" class="muted"></span>
+    </div>
+
+    <div class="step" id="step3" style="display:none">
+      <h3>Key points (edit if needed)</h3>
+      <table>
+        <thead><tr><th>Key point</th><th>Weight</th><th></th></tr></thead>
+        <tbody id="points"></tbody>
+      </table>
+      <p><button onclick="addPoint()">+ Add point</button>
+         <button onclick="saveCurrent(true)">Save key points</button>
+         <span id="sum" class="muted"></span></p>
+    </div>
+
+    <div class="step" id="step4" style="display:none">
+      <h3>Student's answer</h3>
+      <input type="text" id="label" placeholder="Student name or roll number (optional)">
+      <textarea id="answer" placeholder="Paste the converted text here, fix any OCR mistakes"></textarea>
+      <br><br>
+      <button onclick="grade()">Grade the answer</button>
+      <button class="grey" onclick="nextStudent()">Next student (clear)</button>
+      <span id="status2" class="muted"></span>
+      <div id="report"></div>
+    </div>
+
+    <div class="step" id="logbox" style="display:none">
+      <h3>Graded in this session</h3>
+      <table>
+        <thead><tr><th>#</th><th>Student</th><th>Marks</th></tr></thead>
+        <tbody id="log"></tbody>
+      </table>
+    </div>
+  </div>
+
+<script>
+let apiKey = "";          // lives only in this variable, never in storage
+let points = [];
+let savedList = [];
+let logRows = [];
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/[&<>"']/g, c =>
+  ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
+async function post(url, body) {
+  const r = await fetch(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Gemini-Key": apiKey },
+    body: JSON.stringify(body || {})
+  });
+  let d = {};
+  try { d = await r.json(); } catch (e) {}
+  if (!r.ok) throw new Error(d.detail || "Request failed");
+  return d;
+}
+
+/* ---------- API key ---------- */
+async function useKey() {
+  const k = $("apikey").value.trim();
+  if (!k) return alert("Paste your key first");
+  apiKey = k;
+  $("keyStatus").className = "muted";
+  $("keyStatus").textContent = " Checking...";
+  try {
+    await post("/check");
+    $("apikey").value = "";
+    $("keyBox").style.display = "none";
+    $("app").style.display = "block";
+    refreshSaved();
+  } catch (e) {
+    apiKey = "";
+    $("keyStatus").className = "err";
+    $("keyStatus").textContent = " " + e.message;
+  }
+}
+
+function clearKey() {
+  apiKey = "";
+  $("app").style.display = "none";
+  $("keyBox").style.display = "block";
+  $("keyStatus").textContent = "";
+}
+
+/* ---------- saved questions (browser only, never the key) ---------- */
+function loadStore() {
+  try { return JSON.parse(localStorage.getItem("gradeQuestions") || "{}"); }
+  catch (e) { return {}; }
+}
+function saveStore(d) {
+  try { localStorage.setItem("gradeQuestions", JSON.stringify(d)); } catch (e) {}
+}
+
+function refreshSaved() {
+  savedList = Object.values(loadStore());
+  const cur = $("question").value.trim();
+  $("saved").innerHTML = '<option value="">-- choose a saved question --</option>' +
+    savedList.map((q, i) =>
+      `<option value="${i}" ${q.question === cur ? "selected" : ""}>${esc(q.question)}</option>`
+    ).join("");
+}
+
+function showSteps() {
+  $("step3").style.display = "block";
+  $("step4").style.display = "block";
+}
+
+function loadSaved() {
+  const v = $("saved").value;
+  if (v === "") return;
+  const q = savedList[+v];
+  $("question").value = q.question;
+  $("total").value = q.total_marks;
+  points = JSON.parse(JSON.stringify(q.key_points));
+  renderPoints();
+  showSteps();
+  $("report").innerHTML = "";
+}
+
+function deleteSaved() {
+  const v = $("saved").value;
+  if (v === "") return alert("Choose a saved question first");
+  if (!confirm("Delete this saved question?")) return;
+  const d = loadStore();
+  delete d[savedList[+v].question];
+  saveStore(d);
+  refreshSaved();
+}
+
+function saveCurrent(showMsg) {
+  const q = $("question").value.trim();
+  const pts = points.filter(p => p.point.trim());
+  if (!q || !pts.length) return;
+  const d = loadStore();
+  d[q] = { question: q, total_marks: +$("total").value, key_points: pts };
+  saveStore(d);
+  refreshSaved();
+  if (showMsg) $("sum").textContent = " Saved.";
+}
+
+/* ---------- key points ---------- */
+async function getPoints() {
+  const q = $("question").value.trim();
+  if (!q) return alert("Enter the question first");
+  $("status1").textContent = " Asking the AI...";
+  try {
+    const d = await post("/keypoints", { question: q });
+    points = d.key_points;
+    renderPoints();
+    showSteps();
+    saveCurrent(false);
+    $("status1").textContent = " Done and saved.";
+  } catch (e) {
+    $("status1").textContent = " Error: " + e.message;
+  }
+}
+
+function renderPoints() {
+  $("points").innerHTML = points.map((p, i) => `
+    <tr>
+      <td><input type="text" value="${esc(p.point)}" oninput="points[${i}].point=this.value"></td>
+      <td><input type="number" min="0" value="${p.weight}" style="width:70px"
+           oninput="points[${i}].weight=+this.value; showSum()"></td>
+      <td><button class="small" onclick="points.splice(${i},1); renderPoints()">x</button></td>
+    </tr>`).join("");
+  showSum();
+}
+
+function addPoint() { points.push({ point: "", weight: 10 }); renderPoints(); }
+
+function showSum() {
+  const s = points.reduce((a, p) => a + (+p.weight || 0), 0);
+  $("sum").textContent = ` Weights add up to ${Math.round(s * 10) / 10} (scaled to 100 when grading)`;
+}
+
+/* ---------- grading ---------- */
+async function grade() {
+  const answer = $("answer").value.trim();
+  const total = +$("total").value;
+  if (!answer) return alert("Paste the student's answer first");
+  $("status2").textContent = " Grading...";
+  try {
+    saveCurrent(false);
+    const d = await post("/grade", {
+      question: $("question").value.trim(),
+      key_points: points.filter(p => p.point.trim()),
+      answer: answer,
+      total_marks: total
+    });
+    $("report").innerHTML = `
+      <table>
+        <tr><th>Key point</th><th>Marks</th><th>Reason</th></tr>
+        ${d.details.map(x => `
+          <tr><td>${esc(x.point)}</td>
+              <td>${x.marks} / ${x.max_marks}</td>
+              <td>${esc(x.reason)}</td></tr>`).join("")}
+      </table>
+      <div id="totalLine">Total: ${d.total} / ${d.out_of}</div>`;
+    logRows.push({ label: $("label").value.trim() || "(no name)", text: `${d.total} / ${d.out_of}` });
+    renderLog();
+    $("status2").textContent = "";
+  } catch (e) {
+    $("status2").textContent = " Error: " + e.message;
+  }
+}
+
+function nextStudent() {
+  $("answer").value = "";
+  $("label").value = "";
+  $("report").innerHTML = "";
+  $("status2").textContent = "";
+  $("answer").focus();
+}
+
+function renderLog() {
+  $("logbox").style.display = "block";
+  $("log").innerHTML = logRows.map((r, i) =>
+    `<tr><td>${i + 1}</td><td>${esc(r.label)}</td><td>${esc(r.text)}</td></tr>`).join("");
+}
+</script>
+</body>
+</html>
